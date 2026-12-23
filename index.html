@@ -68,7 +68,6 @@
 </dialog>
 
 <script>
-// Paste your Cloudflare Worker address here, ending in a slash.
 const WORKER = "";
 const APIS = [WORKER || "https://movies-api.accel.li/api/v2/"];
 const LIMIT = 24;
@@ -218,7 +217,7 @@ async function showMovie(id) {
       info.append(el("p", { className: "dim", textContent: "Cast: " + m.cast.map(c => c.name).join(", ") }));
 
     info.append(el("a", { className: "btn", target: "_blank", rel: "noopener", textContent: "Where to watch",
-      href: `https://www.justwatch.com/us/search?q=${encodeURIComponent(m.title)}&year=${encodeURIComponent(m.year)}` }));
+      href: `https://www.justwatch.com/us/search?q=${m.title.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")}-${m.year}` }));
 
     const parts = [el("div", { className: "top" },
       el("img", { className: "poster", src: m.medium_cover_image || "", alt: "" }), info)];
