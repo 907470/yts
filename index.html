@@ -94,7 +94,6 @@ async function api(endpoint, params) {
   throw lastError;
 }
 
-// Build elements with textContent so API text is never run as HTML.
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children);
@@ -110,7 +109,6 @@ function card(m) {
   return button;
 }
 
-// Names each studio goes by on Wikidata.
 const STUDIOS = {
   A24: ["A24"],
   Disney: ["Walt Disney Pictures", "Walt Disney Productions", "Walt Disney Animation Studios"],
@@ -119,7 +117,6 @@ const STUDIOS = {
 };
 const studioCache = {};
 
-// IMDb IDs of a studio's films, newest first.
 async function studioIds(studio) {
   if (studioCache[studio]) return studioCache[studio];
   const names = STUDIOS[studio].map(n => `"${n}"@en`).join(" ");
@@ -144,7 +141,6 @@ async function loadStudio(studio, request) {
   const slice = ids.slice((page - 1) * LIMIT, page * LIMIT);
   const movies = [];
   let failed = 0;
-  // Six lookups at a time, to go easy on the API.
   for (let i = 0; i < slice.length; i += 6) {
     const found = await Promise.all(slice.slice(i, i + 6).map(async id => {
       try {
@@ -222,14 +218,14 @@ async function showMovie(id) {
       info.append(el("p", { className: "dim", textContent: "Cast: " + m.cast.map(c => c.name).join(", ") }));
 
     info.append(el("a", { className: "btn", target: "_blank", rel: "noopener", textContent: "Where to watch",
-      href: "https://www.justwatch.com/us/search?q=" + encodeURIComponent(m.title,"-",m.year) }));
+      href: `https://www.justwatch.com/us/search?q=${encodeURIComponent(m.title)}&year=${encodeURIComponent(m.year)}` }));
 
     const parts = [el("div", { className: "top" },
       el("img", { className: "poster", src: m.medium_cover_image || "", alt: "" }), info)];
 
     if (/^[\w-]{11}$/.test(m.yt_trailer_code || "")) {
       const frame = el("iframe", { title: "Trailer", allowFullscreen: true });
-      frame.referrerPolicy = "strict-origin-when-cross-origin"; // YouTube requires a referrer
+      frame.referrerPolicy = "strict-origin-when-cross-origin";
       frame.src = "https://www.youtube-nocookie.com/embed/" + m.yt_trailer_code;
       parts.push(frame);
     }
@@ -249,8 +245,8 @@ $("filters").onsubmit = e => { e.preventDefault(); page = 1; load(); };
 ["studio","genre","rating","sort"].forEach(id => $(id).onchange = () => { page = 1; load(); });
 $("prev").onclick = () => { page--; load(); scrollTo(0, 0); };
 $("next").onclick = () => { page++; load(); scrollTo(0, 0); };
-$("dlg").onclose = () => { detailRequest++; $("detail").replaceChildren(); }; // stops the trailer
+$("dlg").onclose = () => { detailRequest++; $("detail").replaceChildren(); };
 load();
 </script>
 </body>
-</html>
+</html>   
