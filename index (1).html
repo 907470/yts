@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Movie Browser</title>
+<style>
+  :root { color-scheme: dark; --bg:#101114; --card:#1b1d22; --text:#eee; --dim:#9aa; --accent:#6ac045; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,sans-serif; }
+  header, main, footer { max-width:1100px; margin:auto; padding:16px; }
+  h1 { font-size:22px; margin:0 0 12px; }
+  form { display:flex; flex-wrap:wrap; gap:8px; }
+  input, select, button, .btn { font:inherit; font-size:16px; padding:9px 12px; border-radius:8px; border:1px solid #333; background:var(--card); color:var(--text); }
+  input { flex:1 1 220px; }
+  button, .btn { cursor:pointer; text-decoration:none; }
+  button:disabled { opacity:.4; cursor:default; }
+  #grid, .row { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:14px; }
+  .card { padding:0; border:0; background:none; text-align:left; }
+  .card img, .poster { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; background:var(--card); }
+  .card b { display:block; font-size:14px; }
+  .card span, .dim { color:var(--dim); font-size:13px; }
+  nav { display:flex; justify-content:center; align-items:center; gap:12px; margin-top:20px; }
+  dialog { width:min(720px,94vw); max-height:90vh; border:0; border-radius:12px; padding:18px; background:var(--card); color:var(--text); }
+  dialog::backdrop { background:#000c; }
+  .top { display:flex; gap:16px; flex-wrap:wrap; }
+  .top .poster { width:180px; }
+  .top > div { flex:1 1 260px; }
+  iframe { width:100%; aspect-ratio:16/9; border:0; border-radius:8px; margin-top:12px; }
+  .btn { display:inline-block; border-color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Movie Browser</h1>
+  <form id="filters">
+    <input id="q" type="search" placeholder="Title, actor, director or IMDb ID">
+    <select id="studio" aria-label="Studio">
+      <option value="">All studios</option><option>A24</option><option>Disney</option>
+      <option>Pixar</option><option>DreamWorks</option>
+    </select>
+    <select id="genre" aria-label="Genre"><option value="">All genres</option></select>
+    <select id="rating" aria-label="Minimum rating">
+      <option value="0">Any rating</option><option value="5">5+</option><option value="6">6+</option>
+      <option value="7">7+</option><option value="8">8+</option>
+    </select>
+    <select id="sort" aria-label="Sort by">
+      <option value="date_added">Recently added</option><option value="year">Year</option>
+      <option value="rating">Rating</option><option value="like_count">Likes</option>
+      <option value="title">Title</option>
+    </select>
+    <button>Search</button>
+  </form>
+</header>
+<main>
+  <p id="status" class="dim" role="status"></p>
+  <div id="grid"></div>
+  <nav>
+    <button id="prev" type="button">Previous</button>
+    <span id="page" class="dim"></span>
+    <button id="next" type="button">Next</button>
+  </nav>
+</main>
+<dialog id="dlg">
+  <form method="dialog"><button>Close</button></form>
+  <div id="detail"></div>
+</dialog>
+
+<script>
+const APIS = ["https://movies-api.accel.li/api/v2/"];
+const LIMIT = 24;
+const $ = id => document.getElementById(id);
+let page = 1, listRequest = 0, detailRequest = 0;
+
+["Action","Adventure","Animation","Biography","Comedy","Crime","Documentary","Drama","Family",
+ "Fantasy","History","Horror","Music","Musical","Mystery","Romance","Sci-Fi","Sport","Thriller",
+ "War","Western"].forEach(g => $("genre").add(new Option(g, g.toLowerCase())));
+
+async function api(endpoint, params) {
+  let lastError;
+  for (const base of APIS) {
+    try {
+      const url = base + endpoint + "?" + new URLSearchParams(params);
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const json = await res.json();
+      if (json.status !== "ok") throw new Error(json.status_message || "API error");
+      return json.data;
+    } catch (e) { lastError = e; }
+  }
+  throw lastError;
+}
+
+// Build elements with textContent so API text is never run as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function card(m) {
+  const img = el("img", { src: m.medium_cover_image || "", alt: "", loading: "lazy" });
+  const button = el("button", { type: "button", className: "card" },
+    img, el("b", { textContent: m.title }),
+    el("span", { textContent: `${m.year} · ★ ${m.rating}` }));
+  button.onclick = () => showMovie(m.id);
+  return button;
+}
+
+// Names each studio goes by on Wikidata.
+const STUDIOS = {
+  A24: ["A24"],
+  Disney: ["Walt Disney Pictures", "Walt Disney Productions", "Walt Disney Animation Studios"],
+  Pixar: ["Pixar", "Pixar Animation Studios"],
+  DreamWorks: ["DreamWorks Pictures", "DreamWorks Animation"]
+};
+const studioCache = {};
+
+// IMDb IDs of a studio's films, newest first.
+async function studioIds(studio) {
+  if (studioCache[studio]) return studioCache[studio];
+  const names = STUDIOS[studio].map(n => `"${n}"@en`).join(" ");
+  const query = `SELECT ?imdb (MAX(?date) AS ?latest) WHERE {
+    VALUES ?name { ${names} }
+    ?studio rdfs:label|skos:altLabel ?name .
+    ?film wdt:P272 ?studio ; wdt:P345 ?imdb .
+    OPTIONAL { ?film wdt:P577 ?date }
+    FILTER(STRSTARTS(?imdb, "tt"))
+  } GROUP BY ?imdb ORDER BY DESC(?latest)`;
+  const res = await fetch("https://query.wikidata.org/sparql?" + new URLSearchParams({ query, format: "json" }),
+    { signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error("Wikidata HTTP " + res.status);
+  const ids = (await res.json()).results.bindings.map(r => r.imdb.value);
+  if (ids.length) studioCache[studio] = ids;
+  return ids;
+}
+
+async function loadStudio(studio, request) {
+  const ids = await studioIds(studio);
+  if (request !== listRequest) return;
+  const slice = ids.slice((page - 1) * LIMIT, page * LIMIT);
+  const movies = [];
+  let failed = 0;
+  // Six lookups at a time, to go easy on the API.
+  for (let i = 0; i < slice.length; i += 6) {
+    const found = await Promise.all(slice.slice(i, i + 6).map(async id => {
+      try {
+        const data = await api("list_movies.json", { query_term: id, limit: 1 });
+        return (data.movies || []).find(m => m.imdb_code === id);
+      } catch { failed++; }
+    }));
+    if (request !== listRequest) return;
+    movies.push(...found.filter(Boolean));
+    $("grid").replaceChildren(...movies.map(card));
+  }
+  const pages = Math.max(1, Math.ceil(ids.length / LIMIT));
+  $("status").textContent = `${studio}: ${movies.length} found on this page` +
+    (failed ? `, ${failed} lookups failed` : "");
+  $("page").textContent = `Page ${page} of ${pages}`;
+  $("prev").disabled = page <= 1;
+  $("next").disabled = page >= pages;
+}
+
+async function load() {
+  const request = ++listRequest;
+  $("status").textContent = "Loading…";
+  $("prev").disabled = $("next").disabled = true;
+  const studio = $("studio").value;
+  ["q","genre","rating","sort"].forEach(id => $(id).disabled = !!studio);
+  try {
+    if (studio) {
+      $("grid").replaceChildren();
+      $("page").textContent = "";
+      return await loadStudio(studio, request);
+    }
+    const data = await api("list_movies.json", {
+      limit: LIMIT, page,
+      query_term: $("q").value.trim(),
+      genre: $("genre").value,
+      minimum_rating: $("rating").value,
+      sort_by: $("sort").value,
+      order_by: $("sort").value === "title" ? "asc" : "desc"
+    });
+    if (request !== listRequest) return;
+    const movies = data.movies || [];
+    const pages = Math.max(1, Math.ceil(data.movie_count / LIMIT));
+    $("grid").replaceChildren(...movies.map(card));
+    $("status").textContent = movies.length ? `${data.movie_count.toLocaleString()} movies` : "No matches.";
+    $("page").textContent = `Page ${page} of ${pages}`;
+    $("prev").disabled = page <= 1;
+    $("next").disabled = page >= pages;
+  } catch (e) {
+    if (request !== listRequest) return;
+    $("grid").replaceChildren();
+    $("page").textContent = "";
+    $("status").textContent = "Couldn't load movies: " + e.message;
+  }
+}
+
+async function showMovie(id) {
+  const request = ++detailRequest;
+  $("detail").replaceChildren(el("p", { textContent: "Loading…" }));
+  if (!$("dlg").open) $("dlg").showModal();
+  try {
+    const [{ movie: m }, similar] = await Promise.all([
+      api("movie_details.json", { movie_id: id, with_cast: true }),
+      api("movie_suggestions.json", { movie_id: id }).catch(() => ({ movies: [] }))
+    ]);
+    if (request !== detailRequest || !$("dlg").open) return;
+
+    const info = el("div", {},
+      el("h2", { textContent: m.title }),
+      el("p", { className: "dim", textContent:
+        [m.year, m.runtime ? m.runtime + " min" : "", "★ " + m.rating, (m.genres || []).join(", ")]
+          .filter(Boolean).join(" · ") }),
+      el("p", { textContent: m.description_full || m.summary || "No description." }));
+
+    if (m.cast?.length)
+      info.append(el("p", { className: "dim", textContent: "Cast: " + m.cast.map(c => c.name).join(", ") }));
+
+    info.append(el("a", { className: "btn", target: "_blank", rel: "noopener", textContent: "Where to watch",
+      href: "https://www.justwatch.com/us/search?q=" + encodeURIComponent(m.title) }));
+
+    const parts = [el("div", { className: "top" },
+      el("img", { className: "poster", src: m.medium_cover_image || "", alt: "" }), info)];
+
+    if (/^[\w-]{11}$/.test(m.yt_trailer_code || "")) {
+      const frame = el("iframe", { title: "Trailer", allowFullscreen: true });
+      frame.referrerPolicy = "strict-origin-when-cross-origin"; // YouTube requires a referrer
+      frame.src = "https://www.youtube-nocookie.com/embed/" + m.yt_trailer_code;
+      parts.push(frame);
+    }
+    if (similar.movies?.length)
+      parts.push(el("h3", { textContent: "Similar" }),
+        el("div", { className: "row" }, ...similar.movies.map(card)));
+
+    $("detail").replaceChildren(...parts);
+    $("dlg").scrollTop = 0;
+  } catch (e) {
+    if (request === detailRequest)
+      $("detail").replaceChildren(el("p", { textContent: "Couldn't load details: " + e.message }));
+  }
+}
+
+$("filters").onsubmit = e => { e.preventDefault(); page = 1; load(); };
+["studio","genre","rating","sort"].forEach(id => $(id).onchange = () => { page = 1; load(); });
+$("prev").onclick = () => { page--; load(); scrollTo(0, 0); };
+$("next").onclick = () => { page++; load(); scrollTo(0, 0); };
+$("dlg").onclose = () => { detailRequest++; $("detail").replaceChildren(); }; // stops the trailer
+load();
+</script>
+</body>
+</html>
