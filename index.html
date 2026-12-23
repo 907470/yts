@@ -14,6 +14,8 @@
   form { display:flex; flex-wrap:wrap; gap:8px; }
   input, select, button, .btn { font:inherit; font-size:16px; padding:9px 12px; border-radius:8px; border:1px solid #333; background:var(--card); color:var(--text); }
   input { flex:1 1 220px; }
+  a { color:var(--accent); }
+  #keyForm label, #keyForm input, #keyForm p { flex:1 1 100%; margin:0; }
   button, .btn { cursor:pointer; text-decoration:none; }
   button:disabled { opacity:.4; cursor:default; }
   #grid, .row { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:14px; }
@@ -35,22 +37,27 @@
 <header>
   <h1>Movie Browser</h1>
   <form id="filters">
-    <input id="q" type="search" placeholder="Title, actor, director or IMDb ID">
+    <input id="q" type="search" placeholder="Search by title">
     <select id="studio" aria-label="Studio">
-      <option value="">All studios</option><option>A24</option><option>Disney</option>
-      <option>Pixar</option><option>DreamWorks</option>
+      <option value="">All studios</option>
+      <option value="41077">A24</option>
+      <option value="2|6125|3166">Disney</option>
+      <option value="3">Pixar</option>
+      <option value="7|521">DreamWorks</option>
     </select>
     <select id="genre" aria-label="Genre"><option value="">All genres</option></select>
     <select id="rating" aria-label="Minimum rating">
-      <option value="0">Any rating</option><option value="5">5+</option><option value="6">6+</option>
+      <option value="">Any rating</option><option value="5">5+</option><option value="6">6+</option>
       <option value="7">7+</option><option value="8">8+</option>
     </select>
     <select id="sort" aria-label="Sort by">
-      <option value="date_added">Recently added</option><option value="year">Year</option>
-      <option value="rating">Rating</option><option value="like_count">Likes</option>
-      <option value="title">Title</option>
+      <option value="popularity.desc">Popular</option>
+      <option value="primary_release_date.desc">Newest</option>
+      <option value="vote_average.desc">Top rated</option>
+      <option value="title.asc">Title</option>
     </select>
     <button>Search</button>
+    <button id="changeKey" type="button">API key</button>
   </form>
 </header>
 <main>
@@ -62,34 +69,50 @@
     <button id="next" type="button">Next</button>
   </nav>
 </main>
+<footer class="dim">
+  This product uses the TMDB API but is not endorsed or certified by TMDB.
+  Streaming availability data from JustWatch.
+</footer>
+<dialog id="keyDlg">
+  <form id="keyForm">
+    <label for="key">Enter your TMDB API key</label>
+    <input id="key" type="password" autocomplete="off" required>
+    <p class="dim">Get one free at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org</a>. It's saved only in this browser.</p>
+    <p id="keyError" class="dim" role="alert"></p>
+    <button>Save</button>
+    <button id="keyCancel" type="button">Cancel</button>
+  </form>
+</dialog>
 <dialog id="dlg">
   <form method="dialog"><button>Close</button></form>
   <div id="detail"></div>
 </dialog>
 
 <script>
-const APIS = ["https://movies-api.accel.li/api/v2/"];
-const LIMIT = 24;
+const API = "https://api.themoviedb.org/3";
+const IMG = "https://image.tmdb.org/t/p/w342";
+const KEY_NAME = "tmdbKey";
 const $ = id => document.getElementById(id);
-let page = 1, listRequest = 0, detailRequest = 0;
+let page = 1, listRequest = 0, detailRequest = 0, apiKey = "";
+try { apiKey = localStorage.getItem(KEY_NAME) || ""; } catch {}
 
-["Action","Adventure","Animation","Biography","Comedy","Crime","Documentary","Drama","Family",
- "Fantasy","History","Horror","Music","Musical","Mystery","Romance","Sci-Fi","Sport","Thriller",
- "War","Western"].forEach(g => $("genre").add(new Option(g, g.toLowerCase())));
+async function api(path, params = {}) {
+  const url = new URL(API + path);
+  const headers = {};
+  // Accepts the short API Key or the long Read Access Token.
+  if (apiKey.startsWith("eyJ")) headers.Authorization = "Bearer " + apiKey;
+  else url.searchParams.set("api_key", apiKey);
+  for (const [k, v] of Object.entries(params)) if (v !== "") url.searchParams.set(k, v);
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (res.status === 401) throw Object.assign(new Error("TMDB rejected that API key."), { badKey: true });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
 
-async function api(endpoint, params) {
-  let lastError;
-  for (const base of APIS) {
-    try {
-      const url = base + endpoint + "?" + new URLSearchParams(params);
-      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      const json = await res.json();
-      if (json.status !== "ok") throw new Error(json.status_message || "API error");
-      return json.data;
-    } catch (e) { lastError = e; }
-  }
-  throw lastError;
+function askKey(message = "") {
+  $("keyError").textContent = message;
+  $("key").value = "";
+  if (!$("keyDlg").open) $("keyDlg").showModal();
 }
 
 // Build elements with textContent so API text is never run as HTML.
@@ -99,94 +122,54 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+const poster = path => path ? IMG + path : "";
+const year = m => (m.release_date || "").slice(0, 4);
+const stars = m => m.vote_count ? "★ " + m.vote_average.toFixed(1) : "Not rated";
+
 function card(m) {
-  const img = el("img", { src: m.medium_cover_image || "", alt: "", loading: "lazy" });
+  const img = el("img", { src: poster(m.poster_path), alt: "", loading: "lazy" });
   const button = el("button", { type: "button", className: "card" },
     img, el("b", { textContent: m.title }),
-    el("span", { textContent: `${m.year} · ★ ${m.rating}` }));
+    el("span", { textContent: [year(m), stars(m)].filter(Boolean).join(" · ") }));
   button.onclick = () => showMovie(m.id);
   return button;
 }
 
-// Names each studio goes by on Wikidata.
-const STUDIOS = {
-  A24: ["A24"],
-  Disney: ["Walt Disney Pictures", "Walt Disney Productions", "Walt Disney Animation Studios"],
-  Pixar: ["Pixar", "Pixar Animation Studios"],
-  DreamWorks: ["DreamWorks Pictures", "DreamWorks Animation"]
-};
-const studioCache = {};
-
-// IMDb IDs of a studio's films, newest first.
-async function studioIds(studio) {
-  if (studioCache[studio]) return studioCache[studio];
-  const names = STUDIOS[studio].map(n => `"${n}"@en`).join(" ");
-  const query = `SELECT ?imdb (MAX(?date) AS ?latest) WHERE {
-    VALUES ?name { ${names} }
-    ?studio rdfs:label|skos:altLabel ?name .
-    ?film wdt:P272 ?studio ; wdt:P345 ?imdb .
-    OPTIONAL { ?film wdt:P577 ?date }
-    FILTER(STRSTARTS(?imdb, "tt"))
-  } GROUP BY ?imdb ORDER BY DESC(?latest)`;
-  const res = await fetch("https://query.wikidata.org/sparql?" + new URLSearchParams({ query, format: "json" }),
-    { signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw new Error("Wikidata HTTP " + res.status);
-  const ids = (await res.json()).results.bindings.map(r => r.imdb.value);
-  if (ids.length) studioCache[studio] = ids;
-  return ids;
-}
-
-async function loadStudio(studio, request) {
-  const ids = await studioIds(studio);
-  if (request !== listRequest) return;
-  const slice = ids.slice((page - 1) * LIMIT, page * LIMIT);
-  const movies = [];
-  let failed = 0;
-  // Six lookups at a time, to go easy on the API.
-  for (let i = 0; i < slice.length; i += 6) {
-    const found = await Promise.all(slice.slice(i, i + 6).map(async id => {
-      try {
-        const data = await api("list_movies.json", { query_term: id, limit: 1 });
-        return (data.movies || []).find(m => m.imdb_code === id);
-      } catch { failed++; }
-    }));
-    if (request !== listRequest) return;
-    movies.push(...found.filter(Boolean));
-    $("grid").replaceChildren(...movies.map(card));
-  }
-  const pages = Math.max(1, Math.ceil(ids.length / LIMIT));
-  $("status").textContent = `${studio}: ${movies.length} found on this page` +
-    (failed ? `, ${failed} lookups failed` : "");
-  $("page").textContent = `Page ${page} of ${pages}`;
-  $("prev").disabled = page <= 1;
-  $("next").disabled = page >= pages;
+async function loadGenres() {
+  if ($("genre").options.length > 1) return;
+  const { genres } = await api("/genre/movie/list");
+  if ($("genre").options.length > 1) return;
+  genres.forEach(g => $("genre").add(new Option(g.name, g.id)));
 }
 
 async function load() {
+  if (!apiKey) return askKey();
   const request = ++listRequest;
   $("status").textContent = "Loading…";
   $("prev").disabled = $("next").disabled = true;
-  const studio = $("studio").value;
-  ["q","genre","rating","sort"].forEach(id => $(id).disabled = !!studio);
+  const query = $("q").value.trim();
+  // TMDB's title search can't be combined with these filters.
+  ["studio","genre","rating","sort"].forEach(id => $(id).disabled = !!query);
   try {
-    if (studio) {
-      $("grid").replaceChildren();
-      $("page").textContent = "";
-      return await loadStudio(studio, request);
-    }
-    const data = await api("list_movies.json", {
-      limit: LIMIT, page,
-      query_term: $("q").value.trim(),
-      genre: $("genre").value,
-      minimum_rating: $("rating").value,
-      sort_by: $("sort").value,
-      order_by: $("sort").value === "title" ? "asc" : "desc"
-    });
+    await loadGenres();
+    const sort = $("sort").value;
+    const today = new Date().toLocaleDateString("en-CA");
+    const data = query
+      ? await api("/search/movie", { query, page })
+      : await api("/discover/movie", {
+          page,
+          sort_by: sort,
+          with_companies: $("studio").value,
+          with_genres: $("genre").value,
+          "vote_average.gte": $("rating").value,
+          // Keeps films with only a handful of votes out of rating results.
+          "vote_count.gte": $("rating").value || sort === "vote_average.desc" ? 100 : "",
+          "primary_release_date.lte": sort === "primary_release_date.desc" ? today : ""
+        });
     if (request !== listRequest) return;
-    const movies = data.movies || [];
-    const pages = Math.max(1, Math.ceil(data.movie_count / LIMIT));
-    $("grid").replaceChildren(...movies.map(card));
-    $("status").textContent = movies.length ? `${data.movie_count.toLocaleString()} movies` : "No matches.";
+    const pages = Math.max(1, Math.min(data.total_pages, 500));
+    $("grid").replaceChildren(...data.results.map(card));
+    $("status").textContent = data.results.length ? `${data.total_results.toLocaleString()} movies` : "No matches.";
     $("page").textContent = `Page ${page} of ${pages}`;
     $("prev").disabled = page <= 1;
     $("next").disabled = page >= pages;
@@ -195,6 +178,7 @@ async function load() {
     $("grid").replaceChildren();
     $("page").textContent = "";
     $("status").textContent = "Couldn't load movies: " + e.message;
+    if (e.badKey) askKey(e.message);
   }
 }
 
@@ -203,37 +187,38 @@ async function showMovie(id) {
   $("detail").replaceChildren(el("p", { textContent: "Loading…" }));
   if (!$("dlg").open) $("dlg").showModal();
   try {
-    const [{ movie: m }, similar] = await Promise.all([
-      api("movie_details.json", { movie_id: id, with_cast: true }),
-      api("movie_suggestions.json", { movie_id: id }).catch(() => ({ movies: [] }))
-    ]);
+    const m = await api("/movie/" + id, { append_to_response: "credits,videos,recommendations,watch/providers" });
     if (request !== detailRequest || !$("dlg").open) return;
 
     const info = el("div", {},
       el("h2", { textContent: m.title }),
       el("p", { className: "dim", textContent:
-        [m.year, m.runtime ? m.runtime + " min" : "", "★ " + m.rating, (m.genres || []).join(", ")]
+        [year(m), m.runtime ? m.runtime + " min" : "", stars(m), m.genres.map(g => g.name).join(", ")]
           .filter(Boolean).join(" · ") }),
-      el("p", { textContent: m.description_full || m.summary || "No description." }));
+      el("p", { textContent: m.overview || "No description." }));
 
-    if (m.cast?.length)
-      info.append(el("p", { className: "dim", textContent: "Cast: " + m.cast.map(c => c.name).join(", ") }));
+    const cast = m.credits.cast.slice(0, 6).map(c => c.name).join(", ");
+    if (cast) info.append(el("p", { className: "dim", textContent: "Cast: " + cast }));
 
+    const us = m["watch/providers"].results.US;
+    const streaming = (us?.flatrate || []).map(p => p.provider_name).join(", ");
+    if (streaming) info.append(el("p", { textContent: "Streaming in the US: " + streaming }));
     info.append(el("a", { className: "btn", target: "_blank", rel: "noopener", textContent: "Where to watch",
-      href: "https://www.justwatch.com/us/search?q=" + encodeURIComponent(m.title) }));
+      href: us?.link || "https://www.justwatch.com/us/search?q=" + encodeURIComponent(m.title) }));
 
     const parts = [el("div", { className: "top" },
-      el("img", { className: "poster", src: m.medium_cover_image || "", alt: "" }), info)];
+      el("img", { className: "poster", src: poster(m.poster_path), alt: "" }), info)];
 
-    if (/^[\w-]{11}$/.test(m.yt_trailer_code || "")) {
+    const trailer = m.videos.results.find(v => v.site === "YouTube" && v.type === "Trailer");
+    if (trailer && /^[\w-]{11}$/.test(trailer.key)) {
       const frame = el("iframe", { title: "Trailer", allowFullscreen: true });
       frame.referrerPolicy = "strict-origin-when-cross-origin"; // YouTube requires a referrer
-      frame.src = "https://www.youtube-nocookie.com/embed/" + m.yt_trailer_code;
+      frame.src = "https://www.youtube-nocookie.com/embed/" + trailer.key;
       parts.push(frame);
     }
-    if (similar.movies?.length)
-      parts.push(el("h3", { textContent: "Similar" }),
-        el("div", { className: "row" }, ...similar.movies.map(card)));
+    const similar = m.recommendations.results.slice(0, 8);
+    if (similar.length)
+      parts.push(el("h3", { textContent: "Similar" }), el("div", { className: "row" }, ...similar.map(card)));
 
     $("detail").replaceChildren(...parts);
     $("dlg").scrollTop = 0;
@@ -243,7 +228,19 @@ async function showMovie(id) {
   }
 }
 
+$("keyForm").onsubmit = e => {
+  e.preventDefault();
+  apiKey = $("key").value.trim();
+  if (!apiKey) return;
+  try { localStorage.setItem(KEY_NAME, apiKey); } catch {}
+  $("keyDlg").close();
+  page = 1;
+  load();
+};
+$("keyCancel").onclick = () => $("keyDlg").close();
+$("changeKey").onclick = () => askKey();
 $("filters").onsubmit = e => { e.preventDefault(); page = 1; load(); };
+$("q").oninput = () => { if (!$("q").value) { page = 1; load(); } };
 ["studio","genre","rating","sort"].forEach(id => $(id).onchange = () => { page = 1; load(); });
 $("prev").onclick = () => { page--; load(); scrollTo(0, 0); };
 $("next").onclick = () => { page++; load(); scrollTo(0, 0); };
